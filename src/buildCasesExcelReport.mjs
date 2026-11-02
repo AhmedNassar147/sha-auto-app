@@ -47,9 +47,13 @@ const statusColorKeyFor = (statusLabel) => {
 /**
  * @param {object[]} rows - Patient rows (patients.db shape), already
  *   filtered by the caller.
+ * @param {object} [options]
+ * @param {boolean} [options.includeStatus=true] - false drops the Status
+ *   column entirely (e.g. the /invoice report, where every row is already
+ *   known confirmed+arrived, so a per-row status is redundant).
  * @returns {Promise<Buffer>}
  */
-const buildCasesExcelReport = async (rows) => {
+const buildCasesExcelReport = async (rows, { includeStatus = true } = {}) => {
   const workbook = new ExcelJS.Workbook();
   const worksheet = workbook.addWorksheet("Cases");
 
@@ -61,7 +65,7 @@ const buildCasesExcelReport = async (rows) => {
     { header: "Patient Name", key: "patientName", width: 24 },
     { header: "Specialty", key: "specialty", width: 18 },
     { header: "Region", key: "providerRegion", width: 16 },
-    { header: "Status", key: "status", width: 20 },
+    ...(includeStatus ? [{ header: "Status", key: "status", width: 20 }] : []),
   ];
 
   worksheet.getRow(1).font = { bold: true };
@@ -79,8 +83,10 @@ const buildCasesExcelReport = async (rows) => {
       patientName: row.patientName,
       specialty: row.specialty,
       providerRegion: row.providerRegion,
-      status: statusLabel,
+      ...(includeStatus ? { status: statusLabel } : {}),
     });
+
+    if (!includeStatus) return;
 
     const colorKey = statusColorKeyFor(statusLabel);
     const statusCell = excelRow.getCell("status");

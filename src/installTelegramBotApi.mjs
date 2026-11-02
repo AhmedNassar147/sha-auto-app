@@ -18,6 +18,10 @@ import {
   getPatientById,
   getArrivedUnpaidCount,
   getNeedArriveCases,
+  getConfirmedArrivedUnpaidCases,
+  markPatientsPaid,
+  getLastInvoiceBatchReferralIds,
+  unpayCases,
 } from "./db.mjs";
 import updateEnvFile from "./updateEnvFile.mjs";
 import mergeAllToPdf from "./mergeFilesToOne.mjs";
@@ -27,7 +31,7 @@ import sleep from "./sleep.mjs";
 import generateAcceptancePdfLetters from "./generatePdfs.mjs";
 import getCurrentActionLetterFile from "./getCurrentActionLetterFile.mjs";
 import notifyUserWithNewCase from "./notifyUserWithNewCase.mjs";
-// import createAndSendInvoiceReport from "./createAndSendInvoiceReport.mjs";
+import buildCasesExcelReport from "./buildCasesExcelReport.mjs";
 import formatPatientToTelegramOrWA from "./formatPatientToTelegramOrWA.mjs";
 import { USER_ACTION_TYPES, WASLA_STATUS_TYPES } from "./constants.mjs";
 import handleUserActionOnCase from "./handleUserActionOnCase.mjs";
@@ -134,7 +138,7 @@ const COMMANDS = {
   getInvoiceFile: {
     value: /\/invoice(?:\s+(.*))?$/,
     description:
-      "Get invoice report. Examples: /invoice or /invoice -f or /invoice -f -s",
+      "Confirmed+arrived unpaid cases, from app start to a given date (D/M, current year assumed; defaults to today if omitted), marks them all paid. /invoice ID1 ID2 (no date) reverts those exact cases to unpaid whenever they were paid; /invoice ua reverts the whole most recent /invoice run only. Examples: /invoice or /invoice 2/11 or /invoice 2/11 ID1 ID2 (excludes those from being marked paid this run) or /invoice ID1 ID2 (reverts those cases to unpaid) or /invoice ua (reverts the whole last batch)",
     command: "invoice",
   },
   updateCmds: {
@@ -1472,69 +1476,151 @@ const installTelegramBotApi = async (TG_TOKEN, patientsStore, browser) => {
     }
   });
 
-  // safeOnText(COMMANDS.getInvoiceFile.value, async (msg, match) => {
-  //   const { unAuthorizedMessage, chatId, msgId } = getIfNotAuthorizedMessage(
-  //     msg,
-  //     true,
-  //   );
+  // Confirmed+arrived cases not yet marked paid, from FIRST_SUMMARY_REPORT_STARTS_AT
+  // (the app's own go-live date) through the given end date - always marks
+  // every returned case paid, except whichever ones are listed as excluded
+  // (navigationId, referralId or nationalId, same 3-way lookup as
+  // getPatientById) - those stay paid=0, so they naturally reappear in a
+  // later /invoice pull (e.g. the client defers them to next month).
+  safeOnText(COMMANDS.getInvoiceFile.value, async (msg, match) => {
+    const { unAuthorizedMessage, chatId, msgId } = getIfNotAuthorizedMessage(
+      msg,
+      true,
+    );
 
-  //   if (unAuthorizedMessage) {
-  //     await sendBotMessage(chatId, unAuthorizedMessage, {
-  //       reply_to_message_id: msgId,
-  //     });
-  //     return;
-  //   }
+    if (unAuthorizedMessage) {
+      await sendBotMessage(chatId, unAuthorizedMessage, {
+        reply_to_message_id: msgId,
+      });
+      return;
+    }
 
-  //   const args = (match?.[1] || "").split(/\s+/).filter(Boolean);
+    const rawArgs = (match?.[1] || "").trim().split(/\s+/).filter(Boolean);
 
-  //   const allowedArgs = ["-f", "-s"];
-  //   const invalidArgs = args.filter((arg) => !allowedArgs.includes(arg));
+    // "D/M" (day/month, no year - current Saudi year is assumed).
+    const dayMonthMatch = /^(\d{1,2})\/(\d{1,2})$/.exec(rawArgs[0] || "");
 
-  //   if (invalidArgs.length) {
-  //     await sendBotMessage(
-  //       chatId,
-  //       `⛔ Invalid arguments: ${invalidArgs.join(", ")}\n\nAllowed:\n/invoice\n/invoice -f\n/invoice -f -s`,
-  //       {
-  //         reply_to_message_id: msgId,
-  //       },
-  //     );
+    // No date given at all, but IDs (or "ua") were: revert mode.
+    // "/invoice ua" reverts the most recent /invoice run as a whole, so it
+    // needs the batch-scoped guard (never touch an older, already-settled
+    // batch). "/invoice ID1 ID2" names exact cases - the ID itself already
+    // disambiguates which case, regardless of which run or how many days
+    // ago it was paid, so it just needs that case to currently be paid.
+    if (!dayMonthMatch && rawArgs.length) {
+      if (rawArgs.length === 1 && rawArgs[0].toLowerCase() === "ua") {
+        const lastBatch = getLastInvoiceBatchReferralIds();
 
-  //     return;
-  //   }
+        if (!lastBatch.length) {
+          return await sendBotMessage(
+            chatId,
+            `⛔ No stored invoice batch to revert.`,
+            { reply_to_message_id: msgId },
+          );
+        }
 
-  //   const isFinal = args.includes("-f");
-  //   const skipValidation = args.includes("-s");
+        unpayCases(lastBatch);
 
-  //   if (skipValidation && !isFinal) {
-  //     await sendBotMessage(
-  //       chatId,
-  //       `⛔ "-s" can only be used with "-f"\n\nExamples:\n/invoice -f\n/invoice -f -s`,
-  //       {
-  //         reply_to_message_id: msgId,
-  //       },
-  //     );
+        return await sendBotMessage(
+          chatId,
+          `✅ Reverted ${lastBatch.length} case${lastBatch.length === 1 ? "" : "s"} from the last invoice batch: ${lastBatch.join(", ")}`,
+          { reply_to_message_id: msgId },
+        );
+      }
 
-  //     return;
-  //   }
+      const toRevert = rawArgs
+        .map((id) => getPatientById(id))
+        .filter((patient) => patient?.referralId && patient.paid === 1)
+        .map((patient) => patient.referralId);
 
-  //   try {
-  //     await sendBotMessage(chatId, `✅ Preparing Invoice Report....`, {
-  //       reply_to_message_id: msgId,
-  //     });
+      if (!toRevert.length) {
+        return await sendBotMessage(
+          chatId,
+          `⛔ None of these IDs are currently marked paid.`,
+          { reply_to_message_id: msgId },
+        );
+      }
 
-  //     const { message, files } = await createAndSendInvoiceReport(
-  //       browser,
-  //       !isFinal,
-  //       skipValidation,
-  //     );
+      unpayCases(toRevert);
 
-  //     await sendTelegramMessage(message, files, null, chatId, true);
-  //   } catch (error) {
-  //     await sendBotMessage(chatId, `⛔ Error: ${error?.message || error}`, {
-  //       reply_to_message_id: msgId,
-  //     });
-  //   }
-  // });
+      return await sendBotMessage(
+        chatId,
+        `✅ Reverted ${toRevert.length} case${toRevert.length === 1 ? "" : "s"}: ${toRevert.join(", ")}`,
+        { reply_to_message_id: msgId },
+      );
+    }
+
+    const parsedDate = dayMonthMatch
+      ? `${new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric" }).format(new Date())}-${dayMonthMatch[2].padStart(2, "0")}-${dayMonthMatch[1].padStart(2, "0")}`
+      : null;
+
+    // No date given at all (just "/invoice"): defaults to today (Saudi time).
+    const endDate =
+      parsedDate ||
+      new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh" }).format(
+        new Date(),
+      );
+    const excludedIds = parsedDate ? rawArgs.slice(1) : [];
+
+    const startDate = process.env.FIRST_SUMMARY_REPORT_STARTS_AT;
+
+    if (!startDate) {
+      return await sendBotMessage(
+        chatId,
+        `⛔ FIRST_SUMMARY_REPORT_STARTS_AT is not set.`,
+        { reply_to_message_id: msgId },
+      );
+    }
+
+    try {
+      const cases = getConfirmedArrivedUnpaidCases({ startDate, endDate });
+
+      if (!cases.length) {
+        return await sendBotMessage(
+          chatId,
+          `📭 No confirmed+arrived unpaid cases between ${startDate} and ${endDate}.`,
+          { reply_to_message_id: msgId },
+        );
+      }
+
+      const buffer = await buildCasesExcelReport(cases, {
+        includeStatus: false,
+      });
+      const files = [
+        {
+          fileBase64: buffer.toString("base64"),
+          fileName: `invoice-${startDate}-to-${endDate}.xlsx`,
+          extension: "xlsx",
+        },
+      ];
+
+      const excludedSet = new Set(
+        excludedIds
+          .map((id) => getPatientById(id)?.referralId)
+          .filter(Boolean)
+          .map((id) => String(id).toUpperCase()),
+      );
+      const toMarkPaid = cases.filter(
+        (c) => !excludedSet.has(String(c.referralId).toUpperCase()),
+      );
+
+      markPatientsPaid(toMarkPaid.map((c) => c.referralId));
+
+      const excludedCount = cases.length - toMarkPaid.length;
+      const statusLabel = `marked ${toMarkPaid.length} paid${excludedCount ? `, excluded ${excludedCount}` : ""}`;
+
+      await sendTelegramMessage(
+        `📊 Invoice report (${startDate} → ${endDate}) — ${statusLabel}: ${cases.length} case${cases.length === 1 ? "" : "s"}.`,
+        files,
+        null,
+        chatId,
+        true,
+      );
+    } catch (error) {
+      await sendBotMessage(chatId, `⛔ Error: ${error?.message || error}`, {
+        reply_to_message_id: msgId,
+      });
+    }
+  });
 
   safeOnText(COMMANDS.updateCode.value, async (msg) => {
     const { unAuthorizedMessage, chatId } = getIfNotAuthorizedMessage(msg);

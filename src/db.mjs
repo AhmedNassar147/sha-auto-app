@@ -136,6 +136,7 @@ const casesLettersDb = new Database(casesLettersFilePath);
     specialtyId: "TEXT",
     subReferralTypeId: "TEXT",
     subReferralTypeName: "TEXT",
+    invoicedAt: "TEXT", // shared timestamp per /invoice run, so /invoice's revert mode can tell "last batch" apart from older, already-settled ones
   };
 
   for (const [columnName, columnType] of Object.entries(columnsToEnsure)) {
@@ -948,6 +949,90 @@ const getNeedArriveCases = () =>
     )
     .all();
 
+// Backs the Telegram /invoice command - confirmed+arrived cases not yet
+// marked paid, between startDate and endDate ("YYYY-MM-DD", matches the
+// referralDate column's own "YYYY-MM-DD HH:MM:SS..." format so plain
+// string comparison works, same as getPatientsFiltered's referralDate
+// filter). endDate's whole day is included by comparing against its
+// end-of-day boundary.
+const getConfirmedArrivedUnpaidCases = ({ startDate, endDate }) =>
+  db
+    .prepare(
+      // status=4 (ConfirmedArrival, WASLA_STATUS_TYPES) is Wasla's own
+      // authoritative signal, straight from checkReferralSelectedStatus.mjs's
+      // API read - but a case can also be confirmed+arrived locally
+      // (claimed='Yes' via /arrived's own update) before that status poll
+      // ever lands on 4, so either signal counts. CAST(... AS REAL)
+      // matches getPatientsFiltered's own status comparison, since the
+      // column can hold "4" or "4.0".
+      `SELECT * FROM patients
+       WHERE (CAST(status AS REAL) = 4 OR (claimed = 'Yes' AND arrived = 'Yes'))
+         AND (paid IS NULL OR paid = 0)
+         AND referralDate >= @startDate
+         AND referralDate <= @endDateInclusive
+       ORDER BY referralDate ASC`,
+    )
+    .all({ startDate, endDateInclusive: `${endDate} 23:59:59` });
+
+const markPatientsPaidStatement = db.prepare(
+  `UPDATE patients SET paid = 1, invoicedAt = @invoicedAt WHERE referralId = @referralId`,
+);
+
+// Marks a batch of cases paid - used by /invoice right after sending the
+// report (excluded referralIds are filtered out by the caller first).
+// invoicedAt is the same timestamp for every case in one /invoice run, so
+// /invoice's revert mode can later tell "the batch I just sent" apart from
+// older, already-settled ones that happen to also be paid.
+const markPatientsPaid = (
+  referralIds,
+  invoicedAt = new Date().toISOString(),
+) => {
+  const ids = (Array.isArray(referralIds) ? referralIds : [referralIds]).filter(
+    Boolean,
+  );
+  if (!ids.length) return;
+
+  const trx = db.transaction((items) =>
+    items.map((id) =>
+      markPatientsPaidStatement.run({ referralId: String(id), invoicedAt }),
+    ),
+  );
+  return trx(ids);
+};
+
+// Backs /invoice's revert mode - "/invoice ID1 ID2" (no date) or
+// "/invoice ua" reverts cases to paid=0, but only the ones from the most
+// recent /invoice run (matching invoicedAt), never an older, already-
+// settled batch, even if the same referralId were ever reused (it isn't,
+// but this is the actual safety boundary either way).
+const getLastInvoiceBatchReferralIds = () =>
+  db
+    .prepare(
+      `SELECT referralId FROM patients
+       WHERE paid = 1
+         AND invoicedAt = (SELECT MAX(invoicedAt) FROM patients WHERE paid = 1)`,
+    )
+    .all()
+    .map((row) => row.referralId);
+
+const unpayStatement = db.prepare(
+  `UPDATE patients SET paid = 0, invoicedAt = NULL WHERE referralId = ?`,
+);
+
+// referralIds must already be filtered down to the last batch by the
+// caller (see getLastInvoiceBatchReferralIds) - this just applies it.
+const unpayCases = (referralIds) => {
+  const ids = (Array.isArray(referralIds) ? referralIds : [referralIds]).filter(
+    Boolean,
+  );
+  if (!ids.length) return;
+
+  const trx = db.transaction((items) =>
+    items.map((id) => unpayStatement.run(String(id))),
+  );
+  return trx(ids);
+};
+
 const getDistinctSpecialties = () =>
   db
     .prepare(
@@ -983,6 +1068,10 @@ export {
   getDistinctRegions,
   getArrivedUnpaidCount,
   getNeedArriveCases,
+  getConfirmedArrivedUnpaidCases,
+  markPatientsPaid,
+  getLastInvoiceBatchReferralIds,
+  unpayCases,
   getCasesForReport,
   searchPatients,
   getOldestPatient,
