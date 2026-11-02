@@ -138,7 +138,7 @@ const COMMANDS = {
   getInvoiceFile: {
     value: /\/invoice(?:\s+(.*))?$/,
     description:
-      "Confirmed+arrived unpaid cases, from app start to a given date (D/M, current year assumed; defaults to today if omitted), marks them all paid. /invoice ID1 ID2 (no date) reverts those exact cases to unpaid whenever they were paid; /invoice ua reverts the whole most recent /invoice run only. Examples: /invoice or /invoice 2/11 or /invoice 2/11 ID1 ID2 (excludes those from being marked paid this run) or /invoice ID1 ID2 (reverts those cases to unpaid) or /invoice ua (reverts the whole last batch)",
+      "Confirmed+arrived unpaid cases up to a date (D/M, default today), marks them paid. No date + ID(s): revert those paid cases. ua: revert last batch. Ex: /invoice | /invoice 2/11 | /invoice 2/11 ID1 (exclude) | /invoice ID1 (revert) | /invoice ua",
     command: "invoice",
   },
   updateCmds: {
