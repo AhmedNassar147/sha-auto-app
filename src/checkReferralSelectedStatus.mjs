@@ -7,7 +7,12 @@ import createConsoleMessage from "./createConsoleMessage.mjs";
 import getWaslaCasesFromAPI from "./getWaslaCasesFromAPI.mjs";
 import sleep from "./sleep.mjs";
 import getOrgLabel from "./getOrgLabel.mjs";
-import { updatePatients, getPatient } from "./db.mjs";
+import {
+  updatePatients,
+  getPatient,
+  deletePatients,
+  setNotFoundSince,
+} from "./db.mjs";
 import collectCaseCompetition from "./collectCaseCompetition.mjs";
 import formatWatcherCompetition from "./formatWatcherCompetition.mjs";
 import { writeReferralTimingEvent } from "./referralTimingDiagnostics.mjs";
@@ -19,6 +24,14 @@ import {
 
 const code = (value) =>
   "`" + String(value ?? "").replace(/[`\r\n]/g, " ") + "`";
+
+// How long a case must stay confirmed-missing from Wasla, across repeated
+// checks, before its row actually gets deleted from our own database.
+const rawNotFoundGraceDays = Number(process.env.NOT_FOUND_GRACE_DAYS);
+const NOT_FOUND_GRACE_DAYS = Number.isFinite(rawNotFoundGraceDays)
+  ? rawNotFoundGraceDays
+  : 2;
+const NOT_FOUND_GRACE_MS = NOT_FOUND_GRACE_DAYS * 24 * 60 * 60 * 1000;
 
 /**
  * Looks up a single referral on the Wasla "myOrders" tab (tab 2) to see
@@ -48,19 +61,29 @@ const fetchCase = async (waslaFrame, referralId) => {
   // Claimed/finalized outcomes only ever show up on tab 2 ("myOrders") -
   // tab 1 ("referralCases") is the pending-broadcast list this case already
   // left once we accepted it.
-  const { patients, message } = await getWaslaCasesFromAPI(waslaFrame, {
-    searchReferralID: patientIdString,
-    tab: 2,
-  });
+  const { patients, message, success } = await getWaslaCasesFromAPI(
+    waslaFrame,
+    {
+      searchReferralID: patientIdString,
+      tab: 2,
+    },
+  );
 
   if (!patients?.length) {
+    // An empty result can mean two very different things: the API call
+    // itself failed (success: false - session hiccup, bad response, etc.),
+    // or it succeeded and genuinely found nothing for this referralId (the
+    // case was deleted from Wasla entirely). Only the second is safe to
+    // treat as confirmed-gone; the first must stay queued and retried,
+    // never delete our own row off an inconclusive/failed check.
     return {
       referralId,
       status: "-1000",
       claimed: "",
       hints: [message].filter(Boolean),
       statusID: "No data found",
-      shouldUpdateAndNotify: false,
+      shouldUpdateAndNotify: success === true,
+      notFound: success === true,
       tabName: "orders",
     };
   }
@@ -108,12 +131,15 @@ const fetchCase = async (waslaFrame, referralId) => {
     };
   }
 
-  // Not found in any tab
+  // Not found in any tab - the API call itself succeeded (patients.length
+  // is truthy here), it just didn't contain this referralId, so this is
+  // also a confirmed-gone signal, same as the empty-result branch above.
   return {
     referralId,
     status: undefined,
     claimed: "No",
     shouldUpdateAndNotify: true,
+    notFound: true,
     hints: ["Referral not found in any status tab."],
   };
 };
@@ -279,6 +305,16 @@ const checkReferralSelectedStatus = async (
       if (result) settledResults.push(result);
     }
 
+    // Clears a stale "missing since" timestamp for any case that turned out
+    // to still be there after all (found again, even if still
+    // WaitingAcceptance) - confirms the earlier miss was a fluke, not a
+    // genuine deletion.
+    for (const item of settledResults) {
+      if (item.notFound) continue;
+      const patient = getPatient(item.referralId);
+      if (patient?.notFoundSinceMs) setNotFoundSince(item.referralId, null);
+    }
+
     const results = settledResults.filter((item) => item.shouldUpdateAndNotify);
     let resolvedCount = 0;
 
@@ -293,6 +329,39 @@ const checkReferralSelectedStatus = async (
           );
           continue;
         }
+
+        if (item.notFound) {
+          // Confirmed gone from Wasla (not an API error - see fetchCase),
+          // but only deleted once that's held for two full days straight -
+          // a single check, even a "successful" one, could still be a
+          // fluke (e.g. a momentary gap on Wasla's own side), so this
+          // requires it to stay missing across many repeated checks before
+          // actually touching our own data.
+          const firstMissingAtMs = patient.notFoundSinceMs
+            ? Number(patient.notFoundSinceMs)
+            : null;
+
+          if (!firstMissingAtMs) {
+            setNotFoundSince(item.referralId, Date.now());
+            continue;
+          }
+
+          if (Date.now() - firstMissingAtMs < NOT_FOUND_GRACE_MS) {
+            continue;
+          }
+
+          // Deleting the row here, not just marking claimed, is what
+          // actually stops getCasesWithEmptyClaimStatus() from re-queuing
+          // it as non-claimable on every future restart.
+          await sendTelegramMessage(
+            `🗑️ Referral ID \`${item.referralId}\` has been missing from Wasla for ${NOT_FOUND_GRACE_DAYS} day${NOT_FOUND_GRACE_DAYS === 1 ? "" : "s"} straight - removed from our local database.`,
+          );
+          deletePatients(item.referralId);
+          patientsStore.removeNonClaimableCase(item.referralId);
+          resolvedCount++;
+          continue;
+        }
+
         const competition = await collectCaseCompetition(waslaFrame, patient);
         if (!competition.success) {
           createConsoleMessage(

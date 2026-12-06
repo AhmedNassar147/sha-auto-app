@@ -137,6 +137,7 @@ const casesLettersDb = new Database(casesLettersFilePath);
     subReferralTypeId: "TEXT",
     subReferralTypeName: "TEXT",
     invoicedAt: "TEXT", // shared timestamp per /invoice run, so /invoice's revert mode can tell "last batch" apart from older, already-settled ones
+    notFoundSinceMs: "INTEGER", // epoch ms of the first confirmed "not found in Wasla" check - checkReferralSelectedStatus.mjs only deletes the row once this has held for NOT_FOUND_GRACE_DAYS straight, in case a single check was a fluke
   };
 
   for (const [columnName, columnType] of Object.entries(columnsToEnsure)) {
@@ -1033,6 +1034,16 @@ const unpayCases = (referralIds) => {
   return trx(ids);
 };
 
+const setNotFoundSinceStatement = db.prepare(
+  `UPDATE patients SET notFoundSinceMs = @ms WHERE referralId = @referralId`,
+);
+
+// Backs checkReferralSelectedStatus.mjs's grace period before deleting a
+// case confirmed missing from Wasla - pass a timestamp to record the first
+// sighting, or null to clear it once the case turns out to still be there.
+const setNotFoundSince = (referralId, ms) =>
+  setNotFoundSinceStatement.run({ referralId: String(referralId), ms });
+
 const getDistinctSpecialties = () =>
   db
     .prepare(
@@ -1072,6 +1083,7 @@ export {
   markPatientsPaid,
   getLastInvoiceBatchReferralIds,
   unpayCases,
+  setNotFoundSince,
   getCasesForReport,
   searchPatients,
   getOldestPatient,
