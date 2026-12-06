@@ -33,6 +33,17 @@ const NOT_FOUND_GRACE_DAYS = Number.isFinite(rawNotFoundGraceDays)
   : 2;
 const NOT_FOUND_GRACE_MS = NOT_FOUND_GRACE_DAYS * 24 * 60 * 60 * 1000;
 
+// referralDate is stored as Saudi local time with no timezone designator
+// ("2026-10-20 14:21:20"), same format handled the same way elsewhere
+// (e.g. collectCaseCompetition.mjs's parseSaudiTime) - appending the +03:00
+// offset is what makes it parse as the correct absolute instant instead of
+// the runtime's own local timezone.
+const parseReferralDate = (value) => {
+  if (!value) return null;
+  const parsedMs = Date.parse(String(value).replace(" ", "T") + "+03:00");
+  return Number.isFinite(parsedMs) ? parsedMs : null;
+};
+
 /**
  * Looks up a single referral on the Wasla "myOrders" tab (tab 2) to see
  * whether its acceptance has been finalized, and if so, with what outcome.
@@ -331,30 +342,40 @@ const checkReferralSelectedStatus = async (
         }
 
         if (item.notFound) {
-          // Confirmed gone from Wasla (not an API error - see fetchCase),
-          // but only deleted once that's held for two full days straight -
-          // a single check, even a "successful" one, could still be a
-          // fluke (e.g. a momentary gap on Wasla's own side), so this
-          // requires it to stay missing across many repeated checks before
-          // actually touching our own data.
-          const firstMissingAtMs = patient.notFoundSinceMs
-            ? Number(patient.notFoundSinceMs)
-            : null;
+          // Confirmed gone from Wasla (not an API error - see fetchCase).
+          // A case whose own referralDate already predates the grace
+          // period has had way more than enough time to resolve normally
+          // one way or another - a single confirmed-missing check on it is
+          // as trustworthy as waiting days would be, so it's deleted right
+          // away. A genuinely recent case gets the safer treatment: only
+          // deleted once it's stayed missing across repeated checks for
+          // the full grace period, in case this one check was a fluke
+          // (e.g. a momentary gap on Wasla's own side).
+          const referralDateMs = parseReferralDate(patient.referralDate);
+          const alreadyOldEnough =
+            referralDateMs != null &&
+            Date.now() - referralDateMs >= NOT_FOUND_GRACE_MS;
 
-          if (!firstMissingAtMs) {
-            setNotFoundSince(item.referralId, Date.now());
-            continue;
-          }
+          if (!alreadyOldEnough) {
+            const firstMissingAtMs = patient.notFoundSinceMs
+              ? Number(patient.notFoundSinceMs)
+              : null;
 
-          if (Date.now() - firstMissingAtMs < NOT_FOUND_GRACE_MS) {
-            continue;
+            if (!firstMissingAtMs) {
+              setNotFoundSince(item.referralId, Date.now());
+              continue;
+            }
+
+            if (Date.now() - firstMissingAtMs < NOT_FOUND_GRACE_MS) {
+              continue;
+            }
           }
 
           // Deleting the row here, not just marking claimed, is what
           // actually stops getCasesWithEmptyClaimStatus() from re-queuing
           // it as non-claimable on every future restart.
           await sendTelegramMessage(
-            `🗑️ Referral ID \`${item.referralId}\` has been missing from Wasla for ${NOT_FOUND_GRACE_DAYS} day${NOT_FOUND_GRACE_DAYS === 1 ? "" : "s"} straight - removed from our local database.`,
+            `🗑️ Referral ID \`${item.referralId}\` is confirmed missing from Wasla${alreadyOldEnough ? " and already old enough to not need a re-check" : ` for ${NOT_FOUND_GRACE_DAYS} day${NOT_FOUND_GRACE_DAYS === 1 ? "" : "s"} straight`} - removed from our local database.`,
           );
           deletePatients(item.referralId);
           patientsStore.removeNonClaimableCase(item.referralId);
