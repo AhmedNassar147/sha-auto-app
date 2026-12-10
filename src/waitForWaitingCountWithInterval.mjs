@@ -209,7 +209,15 @@ const waitForWaitingCountWithInterval = async ({
 
       sharedFrameRef.current = frame;
 
-      if (!hiddenDashboardPollStarted) {
+      // Disabled by default (ENABLE_HIDDEN_DASHBOARD_POLL=1 to turn back
+      // on) - its ~150-250ms, pageSize:100, nationwide-unscoped polling is
+      // the leading suspect for a live incident where every session got
+      // hit with 401s almost immediately after login, in a loop. Re-enable
+      // only at a much lower frequency once that's confirmed/ruled out.
+      if (
+        !hiddenDashboardPollStarted &&
+        process.env.ENABLE_HIDDEN_DASHBOARD_POLL === "1"
+      ) {
         hiddenDashboardPollStarted = true;
         startHiddenDashboardTimingPoll({
           getFrame: () => sharedFrameRef.current,
