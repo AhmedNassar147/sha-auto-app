@@ -643,6 +643,10 @@ const FILTERABLE_LIKE_COLUMNS = [
  *   date from facility/tabs' `createdAt` field, stored under the
  *   `referralDate` column (see toDbRow above) - distinct from this table's
  *   own `createdAt` column, which is just row-insertion bookkeeping.
+ * @param {string} [filters.referralDateFrom] - "YYYY-MM-DD", inclusive.
+ *   Takes precedence over `referralDate` when given.
+ * @param {string} [filters.referralDateTo] - "YYYY-MM-DD", inclusive (the
+ *   whole end day, not just its first instant).
  * @param {string} [filters.paid] - "1" (Yes) or "0" (No). Exact match.
  * @param {string} [filters.claimed] - "Yes" or "No". Exact match.
  * @param {string} [filters.region] - providerRegion, exact match.
@@ -662,6 +666,8 @@ const getPatientsFiltered = ({
   region,
   status,
   referralDate,
+  referralDateFrom,
+  referralDateTo,
   paid,
   claimed,
   limit = 500,
@@ -740,7 +746,16 @@ const getPatientsFiltered = ({
     params.status = status;
   }
 
-  if (referralDate) {
+  if (referralDateFrom || referralDateTo) {
+    if (referralDateFrom) {
+      clauses.push(`referralDate >= @referralDateFrom`);
+      params.referralDateFrom = referralDateFrom;
+    }
+    if (referralDateTo) {
+      clauses.push(`referralDate <= @referralDateTo`);
+      params.referralDateTo = `${referralDateTo} 23:59:59`;
+    }
+  } else if (referralDate) {
     clauses.push(`referralDate LIKE @referralDate`);
     params.referralDate = `${referralDate}%`;
   }

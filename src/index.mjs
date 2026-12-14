@@ -59,6 +59,9 @@ import summarizeDbWinners from "./summarizeDbWinners.mjs";
 import summarizeLetterTypeOutcomes from "./summarizeLetterTypeOutcomes.mjs";
 import runDbAcceptanceDecisions from "./runDbAcceptanceDecisions.mjs";
 import buildCasesExcelReport from "./buildCasesExcelReport.mjs";
+import buildCasesStatsPdfReport from "./buildCasesStatsPdfReport.mjs";
+import summarizeCasesStatsReport from "./summarizeCasesStatsReport.mjs";
+import getOrgLabel from "./getOrgLabel.mjs";
 import startCloudflareTunnel from "./startCloudflareTunnel.mjs";
 import handleUserActionOnCase from "./handleUserActionOnCase.mjs";
 import sendNtfyMessage from "./sendNtfyMessage.mjs";
@@ -410,6 +413,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
           region,
           status,
           referralDate,
+          referralDateFrom,
+          referralDateTo,
           paid,
           claimed,
 
@@ -437,6 +442,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
           region,
           status,
           referralDate,
+          referralDateFrom,
+          referralDateTo,
           paid,
           claimed,
           ignoreRejected,
@@ -461,6 +468,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
                       region,
                       status,
                       referralDate,
+                      referralDateFrom,
+                      referralDateTo,
                       paid,
                       claimed,
                       ignoreRejected,
@@ -481,6 +490,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
                       region,
                       status,
                       referralDate,
+                      referralDateFrom,
+                      referralDateTo,
                       paid,
                       claimed,
 
@@ -499,6 +510,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
               region,
               status,
               referralDate,
+              referralDateFrom,
+              referralDateTo,
               paid,
               claimed,
 
@@ -533,6 +546,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
           region,
           status,
           referralDate,
+          referralDateFrom,
+          referralDateTo,
           paid,
           claimed,
 
@@ -555,6 +570,8 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
           region,
           status,
           referralDate,
+          referralDateFrom,
+          referralDateTo,
           paid,
           claimed,
 
@@ -596,6 +613,103 @@ import handleSubmitReferral from "./handleSubmitReferral.mjs";
           .status(500)
           .type("text/plain")
           .send(error?.message || "Export failed");
+      }
+    });
+
+    // The /db page's "📄 PDF Report" button - same filter fields as the
+    // page's own GET filter form (date range required, since this report
+    // is period-scoped), sent straight to the watcher chat rather than the
+    // active one.
+    app.post("/db/stats-pdf", async (req, res) => {
+      try {
+        const {
+          specialty,
+          hospital,
+          winningOnly,
+          winningOnlySubmitted,
+          region,
+          status,
+          referralDateFrom,
+          referralDateTo,
+          paid,
+          claimed,
+          ignoreRejected,
+        } = req.body;
+
+        if (!referralDateFrom || !referralDateTo) {
+          return res
+            .status(400)
+            .type("text/plain")
+            .send(
+              "Referral Date From and To are both required for the PDF report.",
+            );
+        }
+
+        const resolvedWinningOnly =
+          winningOnlySubmitted === "1"
+            ? winningOnly === "1"
+              ? "1"
+              : "0"
+            : "1";
+
+        const rows = getPatientsFiltered({
+          specialty,
+          hospital,
+          winningOnly: resolvedWinningOnly,
+          region,
+          status,
+          referralDateFrom,
+          referralDateTo,
+          paid,
+          claimed,
+          ignoreRejected,
+          all: true,
+        });
+
+        const stats = summarizeCasesStatsReport(rows);
+        const winnerStats = summarizeDbWinners(rows);
+
+        const buffer = await buildCasesStatsPdfReport(browser, {
+          startDate: referralDateFrom,
+          endDate: referralDateTo,
+          stats,
+          winnerStats,
+          orgLabel: getOrgLabel(),
+        });
+
+        const files = [
+          {
+            fileBase64: buffer.toString("base64"),
+            fileName: `cases-stats-${referralDateFrom}-to-${referralDateTo}.pdf`,
+            extension: "pdf",
+          },
+        ];
+
+        const caption = `📄 Cases stats report (${referralDateFrom} → ${referralDateTo}): ${rows.length} case${rows.length === 1 ? "" : "s"}.`;
+
+        const watcherChatId = process.env.VERIFICATION_CODE_WATCHER_CHAT_ID;
+
+        if (!watcherChatId) {
+          return res
+            .status(400)
+            .type("text/plain")
+            .send("VERIFICATION_CODE_WATCHER_CHAT_ID is not set.");
+        }
+
+        await sendTelegramMessage?.(
+          caption,
+          files,
+          undefined,
+          watcherChatId,
+          true,
+        );
+
+        res.redirect(req.get("Referer") || "/db");
+      } catch (error) {
+        res
+          .status(500)
+          .type("text/plain")
+          .send(error?.message || "PDF report failed");
       }
     });
 

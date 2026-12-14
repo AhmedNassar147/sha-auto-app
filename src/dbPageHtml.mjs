@@ -305,8 +305,11 @@ const renderStatusOptions = (selectedStatus) =>
  * @param {string} [params.filters.navigationId]
  * @param {string} [params.filters.specialty] - Encoded specialty/sub-specialty pair.
  * @param {string} [params.filters.status] - A WASLA_STATUS_TYPES code.
- * @param {string} [params.filters.referralDate] - "YYYY-MM-DD", labeled
- *   "Referral Date" in the UI.
+ * @param {string} [params.filters.referralDate] - "YYYY-MM-DD" - legacy
+ *   single-day filter, kept for old bookmarks; the UI itself now only
+ *   exposes the range below.
+ * @param {string} [params.filters.referralDateFrom] - "YYYY-MM-DD", inclusive.
+ * @param {string} [params.filters.referralDateTo] - "YYYY-MM-DD", inclusive.
  * @param {string} [params.filters.paid] - "1" (Yes) or "0" (No).
  * @param {string} [params.filters.claimed] - "Yes" or "No".
  * @param {string} [params.filters.region] - providerRegion, exact match.
@@ -334,6 +337,8 @@ const renderDbPage = ({
     region = "",
     status = "",
     referralDate = "",
+    referralDateFrom = "",
+    referralDateTo = "",
     paid = "",
     claimed = "",
     ignoreRejected = "",
@@ -553,8 +558,12 @@ const renderDbPage = ({
       <select id="f-status" name="status" onchange="this.form.submit()">${renderStatusOptions(status)}</select>
     </div>
     <div class="field">
-      <label for="f-referralDate">Referral Date</label>
-      <input id="f-referralDate" name="referralDate" type="date" value="${escapeHtml(referralDate)}" />
+      <label for="f-referralDateFrom">Referral Date From</label>
+      <input id="f-referralDateFrom" name="referralDateFrom" type="date" value="${escapeHtml(referralDateFrom)}" />
+    </div>
+    <div class="field">
+      <label for="f-referralDateTo">Referral Date To</label>
+      <input id="f-referralDateTo" name="referralDateTo" type="date" value="${escapeHtml(referralDateTo)}" />
     </div>
     <div class="field">
       <label for="f-paid">Paid</label>
@@ -591,6 +600,15 @@ const renderDbPage = ({
         title="Send an Excel export of the currently filtered cases to the active/watcher Telegram chat"
       >
         📊 Send Excel
+      </button>
+      <button
+        type="submit"
+        formaction="/db/stats-pdf"
+        formmethod="POST"
+        class="btn-link secondary"
+        title="Send a PDF stats report (outcome breakdown, specialty/type, winning facilities chart) for Referral Date From/To to the watcher Telegram chat - requires both dates"
+      >
+        📄 PDF Report
       </button>
     </div>
   </form>
