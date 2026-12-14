@@ -91,7 +91,8 @@ const buildCasesStatsPdfReport = async (
     confirmedArrived,
     confirmedNotArrived,
     rejected,
-    withdrawn,
+    rejectedBreakdown,
+    lostToAnotherFacility,
     waiting,
     percent,
   } = stats;
@@ -146,6 +147,7 @@ const buildCasesStatsPdfReport = async (
     margin: 16px 0;
   }
   .rejected-callout b { color: #c0392b; }
+  .rejected-composition { font-size: 11px; color: #8a5050; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -156,12 +158,15 @@ const buildCasesStatsPdfReport = async (
     ${statCard("Confirmed, Arrived", confirmedArrived, percent(confirmedArrived), "#16a34a")}
     ${statCard("Confirmed, Not Arrived", confirmedNotArrived, percent(confirmedNotArrived), "#2563eb")}
     ${statCard("Rejected", rejected, percent(rejected), "#dc2626")}
-    ${statCard("Withdrawn", withdrawn, percent(withdrawn), "#d97706")}
+    ${statCard("Lost to Another Facility", lostToAnotherFacility, percent(lostToAnotherFacility), "#7c3aed")}
     ${statCard("Waiting / Not Actioned", waiting, percent(waiting), "#6b7280")}
   </div>
 
   <div class="rejected-callout">
     <b>Rejected: ${rejected} case${rejected === 1 ? "" : "s"}</b> — ${percent(rejected)}% of all ${total} cases broadcast in this period.
+    <div class="rejected-composition">
+      Made up of: ${rejectedBreakdown.realRejected} rejected, ${rejectedBreakdown.withdrawn} withdrawn, ${rejectedBreakdown.fromAnotherFacility} counted from cases another facility took.
+    </div>
   </div>
 
   ${breakdownTable("Specialty", stats.bySpecialty, total)}

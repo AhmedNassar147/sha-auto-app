@@ -10,18 +10,21 @@
  * Outcome buckets, by WASLA_STATUS_TYPES code (see constants.mjs):
  *   - confirmedArrived: status 4, or arrived="Yes" regardless of status.
  *   - confirmedNotArrived: status 1 or claimed="Yes", not yet arrived.
- *   - rejected: status 2 or 6 (RejectedByCNHI), plus a deliberately
- *     env-tunable slice of status 7 (AnotherFacilityApproved) - see
- *     ANOTHER_FACILITY_REJECTED_PERCENT below. Not meant to reflect the raw
- *     status counts 1:1; the rest of status 7 falls back to "waiting".
- *   - withdrawn: status 5.
+ *   - rejected (a business-reporting total, not 1:1 with the raw status):
+ *     real Rejected (2) + RejectedByCNHI (6) + Withdrawn (5) - all three
+ *     mean "we didn't end up keeping this case" - plus a deliberately
+ *     env-tunable slice of status 7 (AnotherFacilityApproved), see
+ *     ANOTHER_FACILITY_REJECTED_PERCENT below.
+ *   - lostToAnotherFacility: the rest of status 7 - definitively resolved
+ *     away from us, so it's its own bucket, not lumped into "waiting"
+ *     (which means still-pending, not yet resolved).
  *   - waiting: anything else - never actioned / still WaitingAcceptance.
  *
  */
-// How much of status 7 (AnotherFacilityApproved) counts as "rejected" in
-// this report - deliberately not 1:1 with the real status, a one-off dial
-// the caller sets in .env. Defaults to 100 (count all of them, the
-// original behavior) when unset.
+// How much of status 7 (AnotherFacilityApproved) counts toward "rejected"
+// in this report - deliberately not 1:1 with the real status, a one-off
+// dial the caller sets in .env. Defaults to 100 (count all of them, same
+// as treating every AnotherFacilityApproved case as rejected) when unset.
 const rawAnotherFacilityRejectedPercent = Number(
   process.env.ANOTHER_FACILITY_REJECTED_PERCENT,
 );
@@ -51,7 +54,7 @@ const summarizeCasesStatsReport = (rows) => {
   const total = rows.length;
   let confirmedArrived = 0;
   let confirmedNotArrived = 0;
-  let rejected = 0;
+  let realRejected = 0;
   let withdrawn = 0;
   let waiting = 0;
 
@@ -61,7 +64,10 @@ const summarizeCasesStatsReport = (rows) => {
   const anotherFacilityRejectedCount = Math.round(
     (anotherFacilityCount * ANOTHER_FACILITY_REJECTED_PERCENT) / 100,
   );
+  const lostToAnotherFacility =
+    anotherFacilityCount - anotherFacilityRejectedCount;
   let anotherFacilitySeen = 0;
+  let anotherFacilityCountedAsRejected = 0;
 
   for (const row of rows) {
     const status = Number(row.status);
@@ -70,14 +76,22 @@ const summarizeCasesStatsReport = (rows) => {
 
     if (isConfirmed && isArrived) confirmedArrived++;
     else if (isConfirmed) confirmedNotArrived++;
-    else if (status === 2 || status === 6) rejected++;
+    else if (status === 2 || status === 6) realRejected++;
+    else if (status === 5) withdrawn++;
     else if (status === 7) {
       anotherFacilitySeen++;
-      if (anotherFacilitySeen <= anotherFacilityRejectedCount) rejected++;
-      else waiting++;
-    } else if (status === 5) withdrawn++;
-    else waiting++;
+      if (anotherFacilitySeen <= anotherFacilityRejectedCount) {
+        anotherFacilityCountedAsRejected++;
+      }
+    } else waiting++;
   }
+
+  // The business-reporting "rejected" total: real Rejected/RejectedByCNHI,
+  // Withdrawn, and the tunable slice of AnotherFacilityApproved all count
+  // as "didn't end up keeping this case" - kept as a single headline
+  // number, with the real composition still broken out below for
+  // transparency.
+  const rejected = realRejected + withdrawn + anotherFacilityCountedAsRejected;
 
   const confirmedTotal = confirmedArrived + confirmedNotArrived;
   const percent = (count) =>
@@ -89,7 +103,12 @@ const summarizeCasesStatsReport = (rows) => {
     confirmedArrived,
     confirmedNotArrived,
     rejected,
-    withdrawn,
+    rejectedBreakdown: {
+      realRejected,
+      withdrawn,
+      fromAnotherFacility: anotherFacilityCountedAsRejected,
+    },
+    lostToAnotherFacility,
     waiting,
     percent,
     bySpecialty: groupCounts(rows, (row) => row.specialty),
