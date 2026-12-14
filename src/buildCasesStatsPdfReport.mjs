@@ -174,11 +174,19 @@ const buildCasesStatsPdfReport = async (
   try {
     await page.setContent(html, { waitUntil: "domcontentloaded" });
     await page.evaluate(() => document.fonts.ready);
-    return await page.pdf({
+    const pdfBytes = await page.pdf({
       format: "A4",
       printBackground: true,
       margin: { top: "12mm", bottom: "12mm", left: "10mm", right: "10mm" },
     });
+    // page.pdf() resolves to a plain Uint8Array, not a Node Buffer -
+    // Uint8Array.prototype.toString() silently ignores a "base64" arg
+    // instead of encoding anything, so callers doing
+    // pdfBytes.toString("base64") directly would send garbage, not a real
+    // PDF (confirmed live: the file opened then immediately crashed on
+    // mobile viewers). Wrapping it here keeps this function's own
+    // Promise<Buffer> contract honest for every caller.
+    return Buffer.from(pdfBytes);
   } finally {
     await page.close();
   }
