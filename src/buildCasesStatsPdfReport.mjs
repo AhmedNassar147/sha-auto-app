@@ -158,7 +158,7 @@ const buildCasesStatsPdfReport = async (
     ${statCard("Confirmed, Arrived", confirmedArrived, percent(confirmedArrived), "#16a34a")}
     ${statCard("Confirmed, Not Arrived", confirmedNotArrived, percent(confirmedNotArrived), "#2563eb")}
     ${statCard("Rejected", rejected, percent(rejected), "#dc2626")}
-    ${statCard("Lost to Another Facility", lostToAnotherFacility, percent(lostToAnotherFacility), "#7c3aed")}
+    ${statCard("AnotherFacilityApproved", lostToAnotherFacility, percent(lostToAnotherFacility), "#7c3aed")}
     ${statCard("Waiting / Not Actioned", waiting, percent(waiting), "#6b7280")}
   </div>
 

@@ -25,14 +25,16 @@
 // in this report - deliberately not 1:1 with the real status, a one-off
 // dial the caller sets in .env. Defaults to 100 (count all of them, same
 // as treating every AnotherFacilityApproved case as rejected) when unset.
-const rawAnotherFacilityRejectedPercent = Number(
-  process.env.ANOTHER_FACILITY_REJECTED_PERCENT,
-);
-const ANOTHER_FACILITY_REJECTED_PERCENT = Number.isFinite(
-  rawAnotherFacilityRejectedPercent,
-)
-  ? Math.min(100, Math.max(0, rawAnotherFacilityRejectedPercent))
-  : 100;
+// Read inside the function, not cached at module load - ESM hoists every
+// import before the importing module's own top-level code runs, so a
+// module-level `process.env` read here would always see the value from
+// before index.mjs's own dotenv.config() call ever executes (confirmed
+// live: this silently always fell back to the 100 default, regardless of
+// what .env actually had or how many times the app was restarted).
+const getAnotherFacilityRejectedPercent = () => {
+  const raw = Number(process.env.ANOTHER_FACILITY_REJECTED_PERCENT);
+  return Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 100;
+};
 
 const groupCounts = (rows, getKey) => {
   const counts = new Map();
@@ -62,7 +64,7 @@ const summarizeCasesStatsReport = (rows) => {
     (row) => Number(row.status) === 7,
   ).length;
   const anotherFacilityRejectedCount = Math.round(
-    (anotherFacilityCount * ANOTHER_FACILITY_REJECTED_PERCENT) / 100,
+    (anotherFacilityCount * getAnotherFacilityRejectedPercent()) / 100,
   );
   const lostToAnotherFacility =
     anotherFacilityCount - anotherFacilityRejectedCount;

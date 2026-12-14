@@ -26,12 +26,17 @@ const code = (value) =>
   "`" + String(value ?? "").replace(/[`\r\n]/g, " ") + "`";
 
 // How long a case must stay confirmed-missing from Wasla, across repeated
-// checks, before its row actually gets deleted from our own database.
-const rawNotFoundGraceDays = Number(process.env.NOT_FOUND_GRACE_DAYS);
-const NOT_FOUND_GRACE_DAYS = Number.isFinite(rawNotFoundGraceDays)
-  ? rawNotFoundGraceDays
-  : 2;
-const NOT_FOUND_GRACE_MS = NOT_FOUND_GRACE_DAYS * 24 * 60 * 60 * 1000;
+// checks, before its row actually gets deleted from our own database. Read
+// inside a function, not cached at module load - ESM hoists every import
+// before the importing module's own top-level code runs, so a module-level
+// `process.env` read here would always see the value from before
+// index.mjs's own dotenv.config() call ever executes, silently always
+// falling back to the default regardless of what .env actually has
+// (confirmed live with this exact pattern in summarizeCasesStatsReport.mjs).
+const getNotFoundGraceDays = () => {
+  const raw = Number(process.env.NOT_FOUND_GRACE_DAYS);
+  return Number.isFinite(raw) ? raw : 2;
+};
 
 // referralDate is stored as Saudi local time with no timezone designator
 // ("2026-10-20 14:21:20"), same format handled the same way elsewhere
@@ -351,10 +356,12 @@ const checkReferralSelectedStatus = async (
           // deleted once it's stayed missing across repeated checks for
           // the full grace period, in case this one check was a fluke
           // (e.g. a momentary gap on Wasla's own side).
+          const notFoundGraceDays = getNotFoundGraceDays();
+          const notFoundGraceMs = notFoundGraceDays * 24 * 60 * 60 * 1000;
           const referralDateMs = parseReferralDate(patient.referralDate);
           const alreadyOldEnough =
             referralDateMs != null &&
-            Date.now() - referralDateMs >= NOT_FOUND_GRACE_MS;
+            Date.now() - referralDateMs >= notFoundGraceMs;
 
           if (!alreadyOldEnough) {
             const firstMissingAtMs = patient.notFoundSinceMs
@@ -366,7 +373,7 @@ const checkReferralSelectedStatus = async (
               continue;
             }
 
-            if (Date.now() - firstMissingAtMs < NOT_FOUND_GRACE_MS) {
+            if (Date.now() - firstMissingAtMs < notFoundGraceMs) {
               continue;
             }
           }
@@ -375,7 +382,7 @@ const checkReferralSelectedStatus = async (
           // actually stops getCasesWithEmptyClaimStatus() from re-queuing
           // it as non-claimable on every future restart.
           await sendTelegramMessage(
-            `🗑️ Referral ID \`${item.referralId}\` is confirmed missing from Wasla${alreadyOldEnough ? " and already old enough to not need a re-check" : ` for ${NOT_FOUND_GRACE_DAYS} day${NOT_FOUND_GRACE_DAYS === 1 ? "" : "s"} straight`} - removed from our local database.`,
+            `🗑️ Referral ID \`${item.referralId}\` is confirmed missing from Wasla${alreadyOldEnough ? " and already old enough to not need a re-check" : ` for ${notFoundGraceDays} day${notFoundGraceDays === 1 ? "" : "s"} straight`} - removed from our local database.`,
           );
           deletePatients(item.referralId);
           patientsStore.removeNonClaimableCase(item.referralId);
